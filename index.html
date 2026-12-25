@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nova patterns</title>
+<style>
+:root{--bg:#eef0f7;--fg:#1c1a33;--box:#fff;--acc:#4b3fc4;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#141228;--fg:#e9e7fb;--box:#221f40;--acc:#a79cff}}
+body{margin:0 auto;max-width:30rem;padding:1rem;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+input,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:.6rem;margin:.3rem 0 .8rem;border:1px solid var(--acc);border-radius:.5rem;background:var(--box);color:var(--fg)}
+input[type=checkbox]{width:auto;margin-right:.5rem}
+#stop{position:sticky;bottom:.5rem;background:#b3261e;color:#fff;border:0;font-size:1.5rem;padding:1.2rem}
+#status{font-weight:600}
+</style></head><body>
+<h1>Nova patterns</h1>
+<p><strong>Flashing light can cause seizures.</strong> Don’t use this if you or your family have a history of epilepsy or seizures. Stop if you feel unwell.</p>
+<label><input type="checkbox" id="ok">I understand and want to continue</label>
+
+<label>Service ID (the long one starting b568de7c, from nRF Connect)
+<input id="svc" placeholder="b568de7c-…" autocapitalize="off" autocorrect="off"></label>
+<button id="connect">Connect mask</button>
+
+<label>Brightness <output id="bv">30%</output>
+<input type="range" id="bright" min="5" max="100" value="30"></label>
+
+<label>Pattern: one step per line, as “Hz seconds”
+<textarea id="pat" rows="6">10 60
+8 120
+6 180</textarea></label>
+<button id="start">Start pattern</button>
+<p id="status" role="status">Not connected</p>
+<button id="stop">Stop</button>
+
+<script>
+const $=id=>document.getElementById(id);
+const MIN=1,MAX=13; // safety limits in Hz
+let dev,rate,strobe,run=0,queue=Promise.resolve();
+const say=t=>$('status').textContent=t;
+try{$('svc').value=localStorage.svc||'';$('pat').value=localStorage.pat||$('pat').value}catch(e){}
+$('bright').oninput=()=>$('bv').textContent=$('bright').value+'%';
+
+function write(c,bytes){
+  queue=queue.catch(()=>{}).then(()=>c.writeValueWithoutResponse?c.writeValueWithoutResponse(bytes):c.writeValue(bytes));
+  return queue;
+}
+function frame(hz,level){
+  const v=new DataView(new ArrayBuffer(12)),period=Math.round(1e6/hz);
+  v.setUint32(0,period,true);
+  v.setUint32(4,level?Math.round(period/2):0,true);
+  v.setUint32(8,Math.round(level*1e6),true);
+  return v.buffer;
+}
+$('connect').onclick=async()=>{
+  try{
+    const id=$('svc').value.trim().toLowerCase();
+    if(id.length!==36)return say('Paste the full 36-character service ID first.');
+    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Lumenate'}],optionalServices:[id]});
+    dev.addEventListener('gattserverdisconnected',()=>{run++;strobe=null;say('Disconnected')});
+    const s=await(await dev.gatt.connect()).getPrimaryService(id);
+    rate=await s.getCharacteristic('abcdef01-2345-6789-abcd-ef0123456789');
+    strobe=await s.getCharacteristic('f2c51a4e-2a46-4bef-b18f-cb00c716cfa6');
+    try{localStorage.svc=id}catch(e){}
+    say('Connected');
+  }catch(e){say('Could not connect: '+e.message)}
+};
+async function stop(){
+  run++;
+  if(!strobe)return;
+  try{
+    await write(strobe,frame(10,0));
+    await write(rate,new Uint8Array([0]));
+    say('Stopped');
+  }catch(e){say('Stop failed. Take the mask off.')}
+}
+$('stop').onclick=stop;
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
+
+$('start').onclick=async()=>{
+  if(!$('ok').checked)return say('Tick the safety box first.');
+  if(!strobe)return say('Connect the mask first.');
+  const steps=$('pat').value.trim().split('\n').map(l=>l.trim().split(/\s+/).map(Number));
+  if(!steps.every(([h,s])=>h>=MIN&&h<=MAX&&s>0))return say(`Each line needs ${MIN}–${MAX} Hz and a time in seconds.`);
+  try{localStorage.pat=$('pat').value}catch(e){}
+  const me=++run;
+  try{
+    await write(rate,new Uint8Array([1]));
+    let from=steps[0][0];
+    for(const [to,secs] of steps){
+      const t0=Date.now();
+      let t=0;
+      while((t=(Date.now()-t0)/1000)<secs){
+        if(me!==run)return;
+        // glide from the previous speed over up to 10 s
+        const hz=from+(to-from)*Math.min(1,t/Math.min(10,secs));
+        await write(strobe,frame(hz,$('bright').value/100));
+        say(`Running at ${hz.toFixed(1)} Hz`);
+        await new Promise(r=>setTimeout(r,200));
+      }
+      from=to;
+    }
+    if(me===run)stop();
+  }catch(e){say('Error: '+e.message);stop()}
+};
+</script>
+</body></html>
