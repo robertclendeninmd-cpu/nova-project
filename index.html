@@ -28,6 +28,8 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 <button data-p="8 60 20&#10;10 60 50&#10;12 60 80&#10;10 60 30">Sunrise</button>
 <button data-p="10 60 50 11&#10;8 90 50 9.5&#10;6 90 40 7">Two-eye drift</button>
 <button data-p="6 30&#10;12 30&#10;7 30&#10;11 30&#10;6 30">Ocean swell</button>
+<button id="random">Surprise me</button>
+<label><input type="checkbox" id="loop">Loop until I tap Stop</label><br>
 <label><input type="checkbox" id="breathe">Breathe (brightness rises and falls every 10 s)</label><br>
 <label>Pattern lines: Hz, seconds, then optional brightness % and right-eye Hz
 <textarea id="pat" rows="6">10 60
@@ -50,6 +52,21 @@ function write(c,bytes){
   return queue;
 }
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{stop();$('pat').value=b.dataset.p;say(b.textContent+' loaded')});
+let lastRandom;
+function makeRandom(){
+  const rnd=(a,b)=>a+Math.random()*(b-a);
+  const lines=[];
+  for(let i=0;i<40;i++){
+    const l=rnd(3,13),r=Math.random()<0.5?l:Math.min(MAX,Math.max(MIN,l+rnd(-1.8,1.8)));
+    lines.push([l.toFixed(1),Math.round(rnd(4,20)),Math.round(rnd(15,60)),r.toFixed(1)].join(' '));
+  }
+  return lastRandom=lines.join('\n');
+}
+$('random').onclick=()=>{
+  stop();
+  $('pat').value=makeRandom();
+  say('Random pattern loaded. Tap Start.');
+};
 function eyes(l,r,level){
   const v=new DataView(new ArrayBuffer(40));
   [l,r].forEach((hz,i)=>{
@@ -93,7 +110,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
 $('start').onclick=async()=>{
   if(!$('ok').checked)return say('Tick the safety box first.');
   if(!strobe)return say('Connect the mask first.');
-  const steps=$('pat').value.trim().split('\n').map(l=>l.trim().split(/\s+/).map(Number));
+  let steps=$('pat').value.trim().split('\n').map(l=>l.trim().split(/\s+/).map(Number));
   const ok=h=>h>=MIN&&h<=MAX;
   if(!steps.every(([h,sec,br=30,rh=h])=>ok(h)&&ok(rh)&&Math.abs(h-rh)<=2&&sec>0&&br>=0&&br<=100))
     return say(`Use ${MIN}–${MAX} Hz, eyes within 2 Hz of each other, brightness 0–100.`);
@@ -104,7 +121,7 @@ $('start').onclick=async()=>{
     const slider=()=>Number($('bright').value);
     let [h0,,b0=slider(),r0=h0]=steps[0];
     const began=Date.now();
-    for(const [h,secs,br,rh=h] of steps){
+    do for(const [h,secs,br,rh=h] of steps){
       const t0=Date.now();
       let t=0;
       while((t=(Date.now()-t0)/1000)<secs){
@@ -118,7 +135,13 @@ $('start').onclick=async()=>{
         await new Promise(done=>setTimeout(done,200));
       }
       h0=h;r0=rh;b0=br??slider();
-    }
+    }while($('loop').checked&&(()=>{
+      if($('pat').value===lastRandom){
+        $('pat').value=makeRandom();
+        steps=lastRandom.split('\n').map(l=>l.split(' ').map(Number));
+      }
+      return true;
+    })());
     if(me===run)stop();
   }catch(e){say('Error: '+e.message);stop()}
 };
