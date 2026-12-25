@@ -31,6 +31,7 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 <button id="random">Surprise me</button>
 <label><input type="checkbox" id="loop">Loop until I tap Stop</label><br>
 <label><input type="checkbox" id="breathe">Breathe (brightness rises and falls every 10 s)</label><br>
+<label><input type="checkbox" id="drift">Two-eye drift (eyes slide in and out of step)</label><br>
 <label>Pattern lines: Hz, seconds, then optional brightness % and right-eye Hz
 <textarea id="pat" rows="6">10 60
 8 120
@@ -127,7 +128,12 @@ $('start').onclick=async()=>{
       while((t=(Date.now()-t0)/1000)<secs){
         if(me!==run)return;
         const k=Math.min(1,t/Math.min(10,secs)),mix=(a,b)=>a+(b-a)*k;
-        const l=mix(h0,h),r=mix(r0,rh);
+        const l=mix(h0,h);
+        let r=mix(r0,rh);
+        if($('drift').checked){
+          r+=1.2*Math.sin(2*Math.PI*(Date.now()-began)/20000);
+          r=Math.min(MAX,l+2,Math.max(MIN,l-2,r));
+        }
         let level=mix(b0,br??slider())/100;
         if($('breathe').checked)level*=0.65-0.35*Math.cos(2*Math.PI*(Date.now()-began)/10000);
         await write(strobe,l===r?frame(l,level):eyes(l,r,level));
