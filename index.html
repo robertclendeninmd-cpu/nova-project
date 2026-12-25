@@ -32,6 +32,14 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 <label><input type="checkbox" id="loop">Loop until I tap Stop</label><br>
 <label><input type="checkbox" id="breathe">Breathe (brightness rises and falls every 10 s)</label><br>
 <label><input type="checkbox" id="drift">Two-eye drift (eyes slide in and out of step)</label><br>
+<button data-p="4.5 600 35">Shaman drum</button>
+<label><input type="checkbox" id="drum">Drum beat</label><br>
+<label>Drum beats per minute (60 to 300)<input type="number" id="bpm" min="60" max="300" value="240"></label>
+<label>Drum timing nudge (slide until hits match flashes)<input type="range" id="nudge" min="0" max="250" value="0"></label>
+<label>Name this pattern<input id="name"></label>
+<button id="save">Save favorite</button>
+<button id="del">Delete favorite with this name</button>
+<div id="favs"></div>
 <label>Pattern lines: Hz, seconds, then optional brightness % and right-eye Hz
 <textarea id="pat" rows="6">10 60
 8 120
@@ -53,6 +61,42 @@ function write(c,bytes){
   return queue;
 }
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{stop();$('pat').value=b.dataset.p;say(b.textContent+' loaded')});
+const boxes=['loop','breathe','drift','drum'];
+let favs={},ac,nextHit=0,sent='',lock;
+try{favs=JSON.parse(localStorage.favs||'{}')}catch(e){}
+function showFavs(){
+  $('favs').replaceChildren(...Object.entries(favs).map(([n,f])=>{
+    const b=document.createElement('button');
+    b.textContent='★ '+n;
+    b.onclick=()=>{stop();$('pat').value=f.pat;boxes.forEach(id=>$(id).checked=f.on.includes(id));say(n+' loaded')};
+    return b;
+  }));
+}
+function keepFavs(){
+  showFavs();
+  try{localStorage.favs=JSON.stringify(favs);return true}catch(e){return false}
+}
+$('save').onclick=()=>{
+  const n=$('name').value.trim();
+  if(!n)return say('Type a name first.');
+  favs[n]={pat:$('pat').value,on:boxes.filter(id=>$(id).checked)};
+  say(keepFavs()?'Saved '+n:'Could not save on this phone.');
+};
+$('del').onclick=()=>{delete favs[$('name').value.trim()];keepFavs()};
+showFavs();
+// plays the drum and returns true during the brief flash on each beat
+function drum(){
+  if(!$('drum').checked||!ac)return false;
+  const p=60/Math.min(300,Math.max(60,Number($('bpm').value)||240));
+  if(nextHit<ac.currentTime)nextHit=ac.currentTime+0.05;
+  for(;nextHit<ac.currentTime+0.4;nextHit+=p){
+    const t=nextHit+$('nudge').value/1000,o=ac.createOscillator(),g=ac.createGain();
+    o.frequency.setValueAtTime(130,t);o.frequency.exponentialRampToValueAtTime(55,t+0.12);
+    g.gain.setValueAtTime(0.8,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.18);
+    o.connect(g).connect(ac.destination);o.start(t);o.stop(t+0.2);
+  }
+  return ((ac.currentTime-nextHit)%p+p)%p<0.1;
+}
 let lastRandom;
 function makeRandom(){
   const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -98,6 +142,8 @@ $('connect').onclick=async()=>{
 };
 async function stop(){
   run++;
+  sent='';
+  if(lock){lock.release().catch(()=>{});lock=null}
   if(!strobe)return;
   try{
     await write(strobe,frame(10,0));
@@ -117,6 +163,10 @@ $('start').onclick=async()=>{
     return say(`Use ${MIN}–${MAX} Hz, eyes within 2 Hz of each other, brightness 0–100.`);
   try{localStorage.pat=$('pat').value}catch(e){}
   const me=++run;
+  sent='';nextHit=0;
+  const A=window.AudioContext||window.webkitAudioContext;
+  if(A){ac=ac||new A();ac.resume()}
+  navigator.wakeLock?.request('screen').then(l=>{if(me===run)lock=l;else l.release()}).catch(()=>{});
   try{
     await write(rate,new Uint8Array([1]));
     const slider=()=>Number($('bright').value);
@@ -136,9 +186,11 @@ $('start').onclick=async()=>{
         }
         let level=mix(b0,br??slider())/100;
         if($('breathe').checked)level*=0.65-0.35*Math.cos(2*Math.PI*(Date.now()-began)/10000);
-        await write(strobe,l===r?frame(l,level):eyes(l,r,level));
+        if(drum())level=Math.min(1,level+0.35);
+        const f=l===r?frame(l,level):eyes(l,r,level),key=String(new Uint8Array(f));
+        if(key!==sent){await write(strobe,f);sent=key}
         say(`Left ${l.toFixed(1)} Hz, right ${r.toFixed(1)} Hz`);
-        await new Promise(done=>setTimeout(done,200));
+        await new Promise(done=>setTimeout(done,$('drum').checked?40:200));
       }
       h0=h;r0=rh;b0=br??slider();
     }while($('loop').checked&&(()=>{
