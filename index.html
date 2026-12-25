@@ -23,7 +23,13 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 <label>Brightness <output id="bv">30%</output>
 <input type="range" id="bright" min="5" max="100" value="30"></label>
 
-<label>Pattern: one step per line, as “Hz seconds”
+<p>Presets (tap one, then Start)</p>
+<button data-p="10 60&#10;8 120&#10;6 180">Wind down</button>
+<button data-p="8 60 20&#10;10 60 50&#10;12 60 80&#10;10 60 30">Sunrise</button>
+<button data-p="10 60 50 11&#10;8 90 50 9.5&#10;6 90 40 7">Two-eye drift</button>
+<button data-p="6 30&#10;12 30&#10;7 30&#10;11 30&#10;6 30">Ocean swell</button>
+<label><input type="checkbox" id="breathe">Breathe (brightness rises and falls every 10 s)</label><br>
+<label>Pattern lines: Hz, seconds, then optional brightness % and right-eye Hz
 <textarea id="pat" rows="6">10 60
 8 120
 6 180</textarea></label>
@@ -42,6 +48,15 @@ $('bright').oninput=()=>$('bv').textContent=$('bright').value+'%';
 function write(c,bytes){
   queue=queue.catch(()=>{}).then(()=>c.writeValueWithoutResponse?c.writeValueWithoutResponse(bytes):c.writeValue(bytes));
   return queue;
+}
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{stop();$('pat').value=b.dataset.p;say(b.textContent+' loaded')});
+function eyes(l,r,level){
+  const v=new DataView(new ArrayBuffer(40));
+  [l,r].forEach((hz,i)=>{
+    const p=Math.round(1e6/hz),on=Math.round(p/2);
+    [p,on,p,on,Math.round(level*1e6)].forEach((n,j)=>v.setUint32((i*5+j)*4,n,true));
+  });
+  return v.buffer;
 }
 function frame(hz,level){
   const v=new DataView(new ArrayBuffer(12)),period=Math.round(1e6/hz);
@@ -79,24 +94,30 @@ $('start').onclick=async()=>{
   if(!$('ok').checked)return say('Tick the safety box first.');
   if(!strobe)return say('Connect the mask first.');
   const steps=$('pat').value.trim().split('\n').map(l=>l.trim().split(/\s+/).map(Number));
-  if(!steps.every(([h,s])=>h>=MIN&&h<=MAX&&s>0))return say(`Each line needs ${MIN}–${MAX} Hz and a time in seconds.`);
+  const ok=h=>h>=MIN&&h<=MAX;
+  if(!steps.every(([h,sec,br=30,rh=h])=>ok(h)&&ok(rh)&&Math.abs(h-rh)<=2&&sec>0&&br>=0&&br<=100))
+    return say(`Use ${MIN}–${MAX} Hz, eyes within 2 Hz of each other, brightness 0–100.`);
   try{localStorage.pat=$('pat').value}catch(e){}
   const me=++run;
   try{
     await write(rate,new Uint8Array([1]));
-    let from=steps[0][0];
-    for(const [to,secs] of steps){
+    const slider=()=>Number($('bright').value);
+    let [h0,,b0=slider(),r0=h0]=steps[0];
+    const began=Date.now();
+    for(const [h,secs,br,rh=h] of steps){
       const t0=Date.now();
       let t=0;
       while((t=(Date.now()-t0)/1000)<secs){
         if(me!==run)return;
-        // glide from the previous speed over up to 10 s
-        const hz=from+(to-from)*Math.min(1,t/Math.min(10,secs));
-        await write(strobe,frame(hz,$('bright').value/100));
-        say(`Running at ${hz.toFixed(1)} Hz`);
-        await new Promise(r=>setTimeout(r,200));
+        const k=Math.min(1,t/Math.min(10,secs)),mix=(a,b)=>a+(b-a)*k;
+        const l=mix(h0,h),r=mix(r0,rh);
+        let level=mix(b0,br??slider())/100;
+        if($('breathe').checked)level*=0.65-0.35*Math.cos(2*Math.PI*(Date.now()-began)/10000);
+        await write(strobe,l===r?frame(l,level):eyes(l,r,level));
+        say(`Left ${l.toFixed(1)} Hz, right ${r.toFixed(1)} Hz`);
+        await new Promise(done=>setTimeout(done,200));
       }
-      from=to;
+      h0=h;r0=rh;b0=br??slider();
     }
     if(me===run)stop();
   }catch(e){say('Error: '+e.message);stop()}
