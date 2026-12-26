@@ -34,8 +34,19 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 <label><input type="checkbox" id="drift">Two-eye drift (eyes slide in and out of step)</label><br>
 <button data-p="4.5 600 35">Shaman drum</button>
 <label><input type="checkbox" id="drum">Drum beat</label><br>
+<label><input type="checkbox" id="mute">Mute drum sound (keep flashes)</label><br>
 <label>Drum beats per minute (60 to 300)<input type="number" id="bpm" min="60" max="300" value="240"></label>
 <label>Drum timing nudge (slide until hits match flashes)<input type="range" id="nudge" min="0" max="250" value="0"></label>
+<h2>Music sync</h2>
+<label>Choose a song file (MP3)<input type="file" id="file" accept="audio/*"></label>
+<label><input type="checkbox" id="flicker">Flicker at 10 Hz, brightness follows the music (unticked: pulse on the beat)</label><br>
+<button id="play">Play with lights</button>
+<audio id="song" playsinline></audio>
+<h2>Slow pulse</h2>
+<label>Start (pulses per minute, 30 to 180)<input type="number" id="p0" value="90"></label>
+<label>End (pulses per minute)<input type="number" id="p1" value="30"></label>
+<label>Minutes to slow down<input type="number" id="pm" value="10"></label>
+<button id="pulse">Start slow pulse</button>
 <label>Name this pattern<input id="name"></label>
 <button id="save">Save favorite</button>
 <button id="del">Delete favorite with this name</button>
@@ -61,7 +72,7 @@ function write(c,bytes){
   return queue;
 }
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{stop();$('pat').value=b.dataset.p;say(b.textContent+' loaded')});
-const boxes=['loop','breathe','drift','drum'];
+const boxes=['loop','breathe','drift','drum','mute'];
 let favs={},ac,nextHit=0,sent='',lock;
 try{favs=JSON.parse(localStorage.favs||'{}')}catch(e){}
 function showFavs(){
@@ -90,13 +101,100 @@ function drum(){
   const p=60/Math.min(300,Math.max(60,Number($('bpm').value)||240));
   if(nextHit<ac.currentTime)nextHit=ac.currentTime+0.05;
   for(;nextHit<ac.currentTime+0.4;nextHit+=p){
-    const t=nextHit+$('nudge').value/1000,o=ac.createOscillator(),g=ac.createGain();
-    o.frequency.setValueAtTime(130,t);o.frequency.exponentialRampToValueAtTime(55,t+0.12);
-    g.gain.setValueAtTime(0.8,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.18);
-    o.connect(g).connect(ac.destination);o.start(t);o.stop(t+0.2);
+    hit(nextHit+$('nudge').value/1000);
   }
   return ((ac.currentTime-nextHit)%p+p)%p<0.1;
 }
+function hit(t){
+  if($('mute').checked)return;
+  const o=ac.createOscillator(),g=ac.createGain();
+  o.frequency.setValueAtTime(130,t);o.frequency.exponentialRampToValueAtTime(55,t+0.12);
+  g.gain.setValueAtTime(0.8,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.18);
+  o.connect(g).connect(ac.destination);o.start(t);o.stop(t+0.2);
+}
+// steady light (no flicker) at a given brightness
+function glow(level){
+  const v=new DataView(new ArrayBuffer(12));
+  v.setUint32(0,100000,true);v.setUint32(4,level?100000:0,true);v.setUint32(8,Math.round(level*1e6),true);
+  return v.buffer;
+}
+$('pulse').onclick=async()=>{
+  if(!$('ok').checked)return say('Tick the safety box first.');
+  if(!strobe)return say('Connect the mask first.');
+  const from=+$('p0').value,to=+$('p1').value,total=$('pm').value*60;
+  if(![from,to].every(n=>n>=30&&n<=180)||!(total>0))return say('Use 30–180 pulses per minute and a time above 0.');
+  const me=++run;
+  sent='';
+  const A=window.AudioContext||window.webkitAudioContext;
+  if(A){ac=ac||new A();ac.resume()}
+  navigator.wakeLock?.request('screen').then(l=>{if(me===run)lock=l;else l.release()}).catch(()=>{});
+  try{
+    await write(rate,new Uint8Array([1]));
+    const began=Date.now();
+    let last=began,phase=0;
+    while(me===run){
+      const now=Date.now(),ppm=from+(to-from)*Math.min(1,(now-began)/1000/total),before=phase;
+      phase+=(now-last)/1000*ppm/60;last=now;
+      if($('drum').checked&&ac&&Math.floor(phase+0.5)>Math.floor(before+0.5))hit(ac.currentTime+$('nudge').value/1000);
+      await write(strobe,glow($('bright').value/100*Math.sin(Math.PI*phase)**2));
+      say(`${Math.round(ppm)} pulses per minute`);
+      await new Promise(done=>setTimeout(done,50));
+    }
+  }catch(e){say('Error: '+e.message);stop()}
+};
+let analyser,delay;
+$('file').onchange=()=>{
+  stop();
+  const f=$('file').files[0];
+  if(f){$('song').src=URL.createObjectURL(f);say(f.name+' loaded')}
+};
+$('play').onclick=async()=>{
+  if(!$('ok').checked)return say('Tick the safety box first.');
+  if(!strobe)return say('Connect the mask first.');
+  const song=$('song'),A=window.AudioContext||window.webkitAudioContext;
+  if(!song.src)return say('Choose a song first.');
+  if(!A)return say('This browser can’t analyze audio.');
+  const me=++run;
+  sent='';
+  ac=ac||new A();ac.resume();
+  if(!analyser){
+    analyser=ac.createAnalyser();analyser.fftSize=1024;analyser.smoothingTimeConstant=0.3;
+    delay=ac.createDelay(1);
+    const src=ac.createMediaElementSource(song);
+    src.connect(analyser);src.connect(delay).connect(ac.destination);
+  }
+  const playing=song.play();
+  navigator.wakeLock?.request('screen').then(l=>{if(me===run)lock=l;else l.release()}).catch(()=>{});
+  try{
+    await playing;
+    await write(rate,new Uint8Array([1]));
+    const bins=new Uint8Array(analyser.frequencyBinCount);
+    let avg=0,lastBeat=0,glowNow=0,peak=0.1;
+    while(me===run&&!song.ended){
+      song.loop=$('loop').checked;
+      delay.delayTime.value=$('nudge').value/1000;
+      analyser.getByteFrequencyData(bins);
+      const bass=bins.slice(1,6).reduce((a,b)=>a+b,0)/5/255;
+      const max=$('bright').value/100;
+      let f;
+      if($('flicker').checked){
+        peak=Math.max(bass,peak*0.995,0.1);
+        f=frame(10,max*(bass/peak)**2);
+      }else{
+        const now=Date.now();
+        // at most about 3 beat pulses a second
+        if(bass>0.2&&bass>avg*1.15&&now-lastBeat>330){glowNow=1;lastBeat=now}
+        f=glow(max*glowNow);
+        glowNow=glowNow>0.1?glowNow*0.7:0;
+      }
+      avg=avg*0.92+bass*0.08;
+      await write(strobe,f);
+      say('Playing');
+      await new Promise(done=>setTimeout(done,50));
+    }
+    if(me===run)stop();
+  }catch(e){say('Error: '+e.message);stop()}
+};
 let lastRandom;
 function makeRandom(){
   const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -142,6 +240,7 @@ $('connect').onclick=async()=>{
 };
 async function stop(){
   run++;
+  $('song').pause();
   sent='';
   if(lock){lock.release().catch(()=>{});lock=null}
   if(!strobe)return;
