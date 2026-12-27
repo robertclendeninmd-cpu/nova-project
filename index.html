@@ -181,7 +181,8 @@ $('play').onclick=async()=>{
     await playing;
     await write(rate,new Uint8Array([1]));
     const bins=new Uint8Array(analyser.frequencyBinCount);
-    let avg=0,lastBeat=0,glowNow=0,peak=0.1;
+    let lastBeat=0,glowNow=0,peak=0.1,top=0,prev=new Uint8Array(bins.length);
+    analyser.maxDecibels=-10;
     while(me===run&&!song.ended){
       song.loop=$('loop').checked;
       delay.delayTime.value=$('nudge').value/1000;
@@ -195,11 +196,15 @@ $('play').onclick=async()=>{
       }else{
         const now=Date.now();
         // at most about 3 beat pulses a second
-        if(bass>0.2&&bass>avg*1.15&&now-lastBeat>330){glowNow=1;lastBeat=now}
-        f=glow(max*glowNow);
+        // a hit is a sudden rise in the low and middle sounds
+        let rise=0;
+        for(let i=1;i<40;i++)rise+=Math.max(0,bins[i]-prev[i]);
+        top=Math.max(rise,top*0.97);
+        if(rise>40&&rise>top*0.5&&now-lastBeat>330){glowNow=1;lastBeat=now}
+        prev.set(bins);
+        f=glow(max*Math.max(glowNow,bass*0.3)); // faint glow between hits
         glowNow=glowNow>0.1?glowNow*0.7:0;
       }
-      avg=avg*0.92+bass*0.08;
       await write(strobe,f);
       say('Playing');
       await new Promise(done=>setTimeout(done,50));
