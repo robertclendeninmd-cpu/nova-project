@@ -11,6 +11,13 @@ input,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:.6re
 input[type=checkbox]{width:auto;margin-right:.5rem}
 #stop{position:sticky;bottom:.5rem;background:#b3261e;color:#fff;border:0;font-size:1.5rem;padding:1.2rem}
 #status{font-weight:600}
+.on,label:has(input[type=checkbox]:checked){background:var(--acc);color:var(--bg);font-weight:700}
+label:has(input[type=checkbox]){display:inline-block;padding:.3rem .6rem;border-radius:.5rem;margin:.2rem 0}
+#start,#pulse,#play{display:none}
+#bar{position:sticky;bottom:0;background:var(--bg);padding:.4rem 0}
+#bar button{margin:.2rem 0}
+#stop{position:static}
+#go{background:#1f7a3a;color:#fff;border:0;font-size:1.5rem;padding:1rem}
 </style></head><body>
 <h1>Nova patterns</h1>
 <p><strong>Flashing light can cause seizures.</strong> Don’t use this if you or your family have a history of epilepsy or seizures. Stop if you feel unwell.</p>
@@ -23,7 +30,12 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 <label>Brightness <output id="bv">30%</output>
 <input type="range" id="bright" min="5" max="100" value="30"></label>
 
-<p>Presets (tap one, then Start)</p>
+<p>1. Choose a mode</p>
+<button data-m="start">Pattern</button>
+<button data-m="pulse">Slow pulse</button>
+<button data-m="play">Music sync</button>
+<p>2. Choose options, then tap Start</p>
+<p>Presets (for Pattern mode)</p>
 <button data-p="10 60&#10;8 120&#10;6 180">Wind down</button>
 <button data-p="8 60 20&#10;10 60 50&#10;12 60 80&#10;10 60 30">Sunrise</button>
 <button data-p="10 60 50 11&#10;8 90 50 9.5&#10;6 90 40 7">Two-eye drift</button>
@@ -37,17 +49,17 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 <label><input type="checkbox" id="mute">Mute drum sound (keep flashes)</label><br>
 <label>Drum beats per minute (60 to 300)<input type="number" id="bpm" min="60" max="300" value="240"></label>
 <label>Drum timing nudge (slide until hits match flashes)<input type="range" id="nudge" min="0" max="250" value="0"></label>
-<h2>Music sync</h2>
+<div id="music"><h2>Music sync</h2>
 <label>Choose a song file (MP3)<input type="file" id="file"></label>
 <label><input type="checkbox" id="flicker">Flicker at 10 Hz, brightness follows the music (unticked: pulse on the beat)</label><br>
 <button id="play">Play with lights</button>
 <audio id="song" playsinline></audio>
-<h2>Slow pulse</h2>
+</div><div id="slow"><h2>Slow pulse</h2>
 <label>Start (pulses per minute, 30 to 180)<input type="number" id="p0" value="90"></label>
 <label>End (pulses per minute)<input type="number" id="p1" value="30"></label>
 <label>Minutes to slow down<input type="number" id="pm" value="10"></label>
 <button id="pulse">Start slow pulse</button>
-<label>Name this pattern<input id="name"></label>
+</div><label>Name this pattern<input id="name"></label>
 <button id="save">Save favorite</button>
 <button id="del">Delete favorite with this name</button>
 <div id="favs"></div>
@@ -57,7 +69,7 @@ input[type=checkbox]{width:auto;margin-right:.5rem}
 6 180</textarea></label>
 <button id="start">Start pattern</button>
 <p id="status" role="status">Not connected</p>
-<button id="stop">Stop</button>
+<div id="bar"><div id="now"></div><button id="go">Start</button><button id="stop">Stop</button></div>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -71,7 +83,7 @@ function write(c,bytes){
   queue=queue.catch(()=>{}).then(()=>c.writeValueWithoutResponse?c.writeValueWithoutResponse(bytes):c.writeValue(bytes));
   return queue;
 }
-document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{stop();$('pat').value=b.dataset.p;say(b.textContent+' loaded')});
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{$('pat').value=b.dataset.p;say(b.textContent+' loaded')});
 const boxes=['loop','breathe','drift','drum','mute'];
 let favs={},ac,nextHit=0,sent='',lock;
 try{favs=JSON.parse(localStorage.favs||'{}')}catch(e){}
@@ -79,7 +91,7 @@ function showFavs(){
   $('favs').replaceChildren(...Object.entries(favs).map(([n,f])=>{
     const b=document.createElement('button');
     b.textContent='★ '+n;
-    b.onclick=()=>{stop();$('pat').value=f.pat;boxes.forEach(id=>$(id).checked=f.on.includes(id));say(n+' loaded')};
+    b.onclick=()=>{$('pat').value=f.pat;boxes.forEach(id=>$(id).checked=f.on.includes(id));say(n+' loaded')};
     return b;
   }));
 }
@@ -206,9 +218,8 @@ function makeRandom(){
   return lastRandom=lines.join('\n');
 }
 $('random').onclick=()=>{
-  stop();
   $('pat').value=makeRandom();
-  say('Random pattern loaded. Tap Start.');
+  say('Random pattern loaded');
 };
 function eyes(l,r,level){
   const v=new DataView(new ArrayBuffer(40));
@@ -230,7 +241,7 @@ $('connect').onclick=async()=>{
     const id=$('svc').value.trim().toLowerCase();
     if(id.length!==36)return say('Paste the full 36-character service ID first.');
     dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Lumenate'}],optionalServices:[id]});
-    dev.addEventListener('gattserverdisconnected',()=>{run++;strobe=null;say('Disconnected')});
+    dev.addEventListener('gattserverdisconnected',()=>{run++;running=false;strobe=null;$('song').pause();say('Disconnected')});
     const s=await(await dev.gatt.connect()).getPrimaryService(id);
     rate=await s.getCharacteristic('abcdef01-2345-6789-abcd-ef0123456789');
     strobe=await s.getCharacteristic('f2c51a4e-2a46-4bef-b18f-cb00c716cfa6');
@@ -239,6 +250,7 @@ $('connect').onclick=async()=>{
   }catch(e){say('Could not connect: '+e.message)}
 };
 async function stop(){
+  running=false;
   run++;
   $('song').pause();
   sent='';
@@ -302,5 +314,47 @@ $('start').onclick=async()=>{
     if(me===run)stop();
   }catch(e){say('Error: '+e.message);stop()}
 };
+let mode='start',running=false;
+// start the selected mode; running stays false if a check failed
+function begin(){
+  const before=run;
+  $(mode).onclick();
+  if(run!==before)running=true;
+}
+const names={start:'Pattern',pulse:'Slow pulse',play:'Music sync'};
+function paint(){
+  const picked=[];
+  document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===mode));
+  $('music').hidden=mode!=='play';
+  $('slow').hidden=mode!=='pulse';
+  document.querySelectorAll('[data-p],#favs button,#random').forEach(b=>{
+    const f=favs[b.textContent.slice(2)];
+    const on=mode==='start'&&(b.id==='random'?$('pat').value===lastRandom:
+      b.dataset.p?$('pat').value===b.dataset.p:!!f&&$('pat').value===f.pat);
+    b.classList.toggle('on',on);
+    if(on)picked.push(b.textContent);
+  });
+  boxes.concat('flicker').forEach(id=>{if($(id).checked)picked.push($(id).parentNode.textContent.split(' (')[0].split(' until')[0].split(' at ')[0])});
+  $('now').textContent='Selected: '+[names[mode],...picked].join(' · ');
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');
+  if(b){
+    const picked=b.dataset.p||b.id==='random'||b.parentNode.id==='favs';
+    if(b.dataset.m||picked){
+      mode=b.dataset.m||'start';
+      if(mode!=='play')$('song').pause();
+      if(running)begin();
+    }
+  }
+  paint();
+});
+document.addEventListener('input',paint);
+document.addEventListener('change',e=>{
+  if(running&&['pat','p0','p1','pm'].includes(e.target.id))begin();
+  paint();
+});
+$('go').onclick=begin;
+paint();
 </script>
 </body></html>
